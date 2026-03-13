@@ -15,6 +15,7 @@ const categories = [
     tools: [
       { id: 'hex', name: 'Hex' },
       { id: 'base64', name: 'Base64' },
+      { id: 'base32', name: 'Base32' },
       { id: 'url', name: 'URL' },
       { id: 'html', name: 'HTML' },
       { id: 'ascii', name: 'ASCII' },
@@ -89,10 +90,11 @@ const categories = [
     tools: [
       { id: 'http', name: 'HTTP Parser' },
       { id: 'ports', name: 'Common Ports' },
-      { id: 'dns', name: 'DNS Tools' },
     ],
   },
 ];
+
+const BASE32_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 
 function encodeHex(str: string): string {
   return Array.from(str).map(c => c.charCodeAt(0).toString(16).padStart(2, '0')).join('');
@@ -124,6 +126,52 @@ function decodeBase64(str: string): string {
   } catch {
     throw new Error('Invalid base64 string');
   }
+}
+
+function encodeBase32(str: string): string {
+  const bytes = new TextEncoder().encode(str);
+  let result = '';
+  let buffer = 0;
+  let bitsLeft = 0;
+  
+  for (const byte of bytes) {
+    buffer = (buffer << 8) | byte;
+    bitsLeft += 8;
+    while (bitsLeft >= 5) {
+      bitsLeft -= 5;
+      result += BASE32_CHARS[(buffer >> bitsLeft) & 0x1F];
+    }
+  }
+  
+  if (bitsLeft > 0) {
+    result += BASE32_CHARS[(buffer << (5 - bitsLeft)) & 0x1F];
+  }
+  
+  return result;
+}
+
+function decodeBase32(str: string): string {
+  const clean = str.toUpperCase().replace(/[^A-Z2-7]/g, '');
+  if (!/^[A-Z2-7]*$/.test(clean)) {
+    throw new Error('Invalid base32 string');
+  }
+  
+  let result = '';
+  let buffer = 0;
+  let bitsLeft = 0;
+  
+  for (const char of clean) {
+    const value = BASE32_CHARS.indexOf(char);
+    if (value === -1) continue;
+    buffer = (buffer << 5) | value;
+    bitsLeft += 5;
+    while (bitsLeft >= 8) {
+      bitsLeft -= 8;
+      result += String.fromCharCode((buffer >> bitsLeft) & 0xFF);
+    }
+  }
+  
+  return result;
 }
 
 function encodeURL(str: string): string {
@@ -229,6 +277,9 @@ function decodeMorse(str: string): string {
 }
 
 async function hashString(str: string, algo: string): Promise<string> {
+  if (typeof crypto === 'undefined' || !crypto.subtle) {
+    throw new Error('Hash generation requires a secure context (HTTPS or localhost)');
+  }
   const encoder = new TextEncoder();
   const data = encoder.encode(str);
   const hashBuffer = await crypto.subtle.digest(algo, data);
@@ -350,6 +401,7 @@ export default function Home() {
   const [activeCategory, setActiveCategory] = useState('encoding');
   const [activeTool, setActiveTool] = useState('hex');
   const [input, setInput] = useState('');
+  const [input2, setInput2] = useState('');
   const [output, setOutput] = useState('');
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
   const [hashAlgo, setHashAlgo] = useState('SHA-256');
@@ -371,6 +423,7 @@ export default function Home() {
   
   const clearAll = useCallback(() => {
     setInput('');
+    setInput2('');
     setOutput('');
   }, []);
   
@@ -384,6 +437,9 @@ export default function Home() {
           break;
         case 'base64':
           result = action === 'encode' ? encodeBase64(input) : decodeBase64(input);
+          break;
+        case 'base32':
+          result = action === 'encode' ? encodeBase32(input) : decodeBase32(input);
           break;
         case 'url':
           result = action === 'encode' ? encodeURL(input) : decodeURL(input);
@@ -410,7 +466,7 @@ export default function Home() {
           result = action === 'encode' ? encodeMorse(input) : decodeMorse(input);
           break;
         case 'hash':
-          hashString(input, hashAlgo).then(h => setOutput(h));
+          hashString(input, hashAlgo).then(h => setOutput(h)).catch(e => showToast(e.message, 'error'));
           return;
         case 'hashid':
           result = identifyHash(input).join('\n');
@@ -419,7 +475,7 @@ export default function Home() {
           result = JSON.stringify(parseJWT(input), null, 2);
           break;
         case 'caesar':
-          result = caesarCipher(input, caesarShift);
+          result = action === 'decode' ? caesarCipher(input, 26 - caesarShift) : caesarCipher(input, caesarShift);
           break;
         case 'baseconv':
           const num = parseInt(input, 10);
@@ -471,10 +527,15 @@ export default function Home() {
         case 'grep':
           try {
             const regex = new RegExp(input, 'gm');
-            const matches = 'Test string for regex matching'.match(regex);
-            result = matches ? matches.join('\n') : 'No matches';
-          } catch {
-            throw new Error('Invalid regex');
+            const testStr = input2 || 'Test string for regex matching';
+            const matches = testStr.match(regex);
+            if (!matches) {
+              result = 'No matches found';
+            } else {
+              result = `Matches (${matches.length}):\n` + matches.map((m, i) => `[${i}] "${m}"`).join('\n');
+            }
+          } catch (e) {
+            throw new Error('Invalid regex: ' + (e as Error).message);
           }
           break;
         case 'diff':
@@ -499,17 +560,6 @@ export default function Home() {
         case 'ports':
           result = Object.entries(commonPorts).map(([port, name]) => `${port}: ${name}`).join('\n');
           break;
-        case 'dns':
-          const domains = input.split('\n').filter(d => d.trim());
-          result = domains.map(d => {
-            try {
-              const hostname = d.replace(/^https?:\/\//, '').split('/')[0];
-              return `${hostname}: Resolved`;
-            } catch {
-              return `${d}: Invalid`;
-            }
-          }).join('\n');
-          break;
         default:
           result = 'Select a tool';
       }
@@ -518,12 +568,14 @@ export default function Home() {
     } catch (e) {
       showToast(e instanceof Error ? e.message : 'Error', 'error');
     }
-  }, [activeTool, input, hashAlgo, caesarShift]);
+  }, [activeTool, input, input2, hashAlgo, caesarShift]);
   
-  const isEncode = ['hex', 'base64', 'url', 'html', 'ascii', 'binary', 'octal', 'unicode', 'rot13', 'morse'].includes(activeTool);
+  const isEncode = ['hex', 'base64', 'base32', 'url', 'html', 'ascii', 'binary', 'octal', 'unicode', 'rot13', 'morse'].includes(activeTool);
   const showHashOptions = activeTool === 'hash';
   const showCaesarOptions = activeTool === 'caesar';
   const showInfo = activeTool === 'ports' || activeTool === 'uuid';
+  const showGrepInput = activeTool === 'grep';
+  const showHttpInfo = activeTool === 'http';
   const isJwt = activeTool === 'jwt';
   const isStringAnalysis = activeTool === 'string';
   
@@ -542,7 +594,7 @@ export default function Home() {
               <div
                 key={tool.id}
                 className={`nav-item ${activeCategory === cat.id && activeTool === tool.id ? 'active' : ''}`}
-                onClick={() => { setActiveCategory(cat.id); setActiveTool(tool.id); setInput(''); setOutput(''); }}
+                onClick={() => { setActiveCategory(cat.id); setActiveTool(tool.id); setInput(''); setInput2(''); setOutput(''); }}
               >
                 {cat.icon}
                 <span>{tool.name}</span>
@@ -555,7 +607,7 @@ export default function Home() {
       <main className="main">
         <div className="page-header">
           <h2>{activeCategoryData?.name}</h2>
-          <p>{activeTool} - {isEncode ? 'Encode & Decode' : activeTool === 'hash' ? 'Generate Hashes' : activeTool === 'jwt' ? 'Decode JWT Token' : activeTool}</p>
+          <p>{activeTool} - {isEncode ? 'Encode & Decode' : activeTool === 'hash' ? 'Generate Hashes' : activeTool === 'jwt' ? 'Decode JWT Token' : activeTool === 'grep' ? 'Test Regex Pattern' : activeTool}</p>
         </div>
         
         <div className="tool-container">
@@ -564,7 +616,7 @@ export default function Home() {
             <select
               className="tool-select"
               value={activeTool}
-              onChange={e => { setActiveTool(e.target.value); setInput(''); setOutput(''); }}
+              onChange={e => { setActiveTool(e.target.value); setInput(''); setInput2(''); setOutput(''); }}
             >
               {activeCategoryData?.tools.map(tool => (
                 <option key={tool.id} value={tool.id}>{tool.name}</option>
@@ -606,7 +658,7 @@ export default function Home() {
           
           {showInfo && activeTool === 'ports' && (
             <div className="info-box">
-              Common ports for CTF: 22 (SSH), 80/443 (HTTP/S), 3306 (MySQL), 5432 (PostgreSQL), 6379 (Redis), 27017 (MongoDB)
+              Common CTF ports: 22 (SSH), 80/443 (HTTP/S), 3306 (MySQL), 5432 (PostgreSQL), 6379 (Redis), 27017 (MongoDB)
             </div>
           )}
           
@@ -616,21 +668,61 @@ export default function Home() {
             </div>
           )}
           
+          {showGrepInput && (
+            <div className="info-box">
+              <strong>Pattern:</strong> Enter regex in first box<br/>
+              <strong>Test String:</strong> Enter text to test in second box<br/>
+              Flags: global, multiline enabled by default
+            </div>
+          )}
+          
+          {showHttpInfo && (
+            <div className="info-box">
+              <strong>Example input:</strong><br/>
+              <code>GET /api/users HTTP/1.1<br/>
+Host: example.com<br/>
+Content-Type: application/json<br/>
+<br/>
+{"{"}name": "test"{"}"}</code>
+            </div>
+          )}
+          
           <div className="tool-body">
             <div className="input-panel">
               <div className="panel-header">
-                <span>Input</span>
+                <span>{showGrepInput ? 'Regex Pattern' : activeTool === 'hashid' ? 'Hash to Identify' : 'Input'}</span>
                 <div className="panel-actions">
                   <button className="btn btn-secondary" onClick={clearAll}>Clear</button>
                 </div>
               </div>
               <textarea
                 className="panel-textarea"
-                placeholder={isJwt ? 'Paste JWT token here...' : activeTool === 'diff' ? 'string1\n---\nstring2' : activeTool === 'http' ? 'Paste HTTP request here...' : 'Enter input...'}
+                placeholder={
+                  isJwt ? 'Paste JWT token here...' : 
+                  activeTool === 'diff' ? 'string1\n---\nstring2' : 
+                  activeTool === 'http' ? 'Paste HTTP request here...' :
+                  activeTool === 'hashid' ? 'e.g., 5d41402abc4b2a76b9719d911017c592' :
+                  showGrepInput ? 'e.g., \d+ or [a-z]+' :
+                  'Enter input...'
+                }
                 value={input}
                 onChange={e => setInput(e.target.value)}
               />
             </div>
+            
+            {showGrepInput && (
+              <div className="input-panel" style={{ borderLeft: '1px solid var(--border)', borderRight: 'none' }}>
+                <div className="panel-header">
+                  <span>Test String</span>
+                </div>
+                <textarea
+                  className="panel-textarea"
+                  placeholder="Enter text to match against..."
+                  value={input2}
+                  onChange={e => setInput2(e.target.value)}
+                />
+              </div>
+            )}
             
             <div className="output-panel">
               <div className="panel-header">
@@ -697,11 +789,17 @@ export default function Home() {
             {activeTool === 'hash' && (
               <button className="btn btn-primary" onClick={() => process('hash')}>Generate Hash</button>
             )}
+            {activeTool === 'hashid' && (
+              <button className="btn btn-primary" onClick={() => process('identify')}>Identify</button>
+            )}
             {activeTool === 'jwt' && (
               <button className="btn btn-primary" onClick={() => process('jwt')}>Decode JWT</button>
             )}
             {activeTool === 'caesar' && (
-              <button className="btn btn-primary" onClick={() => process('caesar')}>Apply</button>
+              <>
+                <button className="btn btn-primary" onClick={() => process('encode')}>Encode (Shift)</button>
+                <button className="btn btn-secondary" onClick={() => process('decode')}>Decode (Reverse)</button>
+              </>
             )}
             {activeTool === 'baseconv' && (
               <button className="btn btn-primary" onClick={() => process('convert')}>Convert</button>
@@ -732,9 +830,6 @@ export default function Home() {
             )}
             {activeTool === 'ports' && (
               <button className="btn btn-primary" onClick={() => process('show')}>Show All</button>
-            )}
-            {activeTool === 'dns' && (
-              <button className="btn btn-primary" onClick={() => process('resolve')}>Resolve</button>
             )}
             <button className="btn btn-secondary" onClick={clearAll}>Clear All</button>
           </div>

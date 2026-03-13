@@ -175,7 +175,11 @@ a {
   flex-direction: column;
 }
 
-.input-panel {
+.input-panel:first-child {
+  border-right: 1px solid var(--border);
+}
+
+.input-panel + .input-panel {
   border-right: 1px solid var(--border);
 }
 
